@@ -29,12 +29,12 @@ The pack has one installer and one cleanup script. Both handle Microsoft 365 and
 
 ## Requirements
 - PowerShell 7.4.0 or later ([install](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)). It is available for Windows, Linux and Mac.
-- The `PnP.PowerShell` module. The installer installs it for the current user if it is missing. It is required to have version 3.4.1 or later.
+- The `PnP.PowerShell` module. The installer installs and imports version 3.4.1 or later for the current user when a suitable version is missing.
 - The `Microsoft.PowerApps.Administration.PowerShell` module, used for Dynamics provisioning. It is installed for the current user if it is missing.
 - The Work IQ service principal (app ID `fdcc1f02-fc51-4226-8753-f668596af7f7`) gets enabled in the course of the set up in case it is missing. It is required for this demo.
 - A **Global Administrator** account (see [Permissions](#permissions)).
 - Licenses for the users (see [Licenses](#licenses)).
-- Copilot credits available in the tenant or pay-as-you-go billing enabled, for all content packs (see [Pre-requisite checks](#pre-requisite-checks)).
+- Copilot credits available in the tenant or pay-as-you-go billing enabled, for all content packs (see [Pre-requisite checks](#pre-requisite-checks)) (unless RequireCopilotCredits is false).
 - An application registration. `InstallWorkIQStarterPack.ps1` can create one for you, or you can enter the client ID of an existing one when prompted.
 
 ## Configuration
@@ -53,6 +53,8 @@ The pack has one installer and one cleanup script. Both handle Microsoft 365 and
     "InstallDynamicsFOContent": false,
     "DeployDynamicsDocuments": false,
     "ProvisionUserEmails": true,
+    "RequireCopilotLicense": true,
+    "RequireCopilotCredits": true,
     "TapLifetimeInMinutes": 480,
     "TapIsUsableOnce": false,
     "AppRegistrationName": "WorkIQStarterPack",
@@ -93,6 +95,8 @@ The pack has one installer and one cleanup script. Both handle Microsoft 365 and
 | `InstallDynamicsFOContent` | Install the Dynamics 365 Finance and Operations data. Can be selected independently of the other packs. See [Finance and Operations](./docs/finance-and-operations.md) for environment preparation. |
 | `DeployDynamicsDocuments` | Deploy SharePoint documents connected to Sales & Customer Service records. Used when `InstallDynamicsContent` is `true`; prompted interactively or read from the selected file with `-Config`. Requires [SharePoint integration for Dataverse](./docs/dynamics-365.md#sharepoint-integration-for-dataverse). |
 | `ProvisionUserEmails` | Import the demo email threads into the users' inboxes. Always on when demo users are used. |
+| `RequireCopilotLicense` | Require a Microsoft 365 Copilot license for each user. Defaults to `true` when the key is absent. JSON boolean `false` drops Copilot from the license pre-check and from license assignment. Office and Teams stay required, and a Copilot SKU is not assigned even when free seats exist. Only boolean `false` turns this off. The string `"false"` leaves the requirement on. The installer does not cast the value with `[bool]`, because an absent key would become `false`, and it does not compare the raw value with `-ne $false`, because PowerShell treats the string `"false"` as equal to `$false`. Prompted interactively. With `-Config`, read from the file. |
+| `RequireCopilotCredits` | Require the Copilot credit pre-check to pass before provisioning. Defaults to `true` when the key is absent. The balance check still runs and is still logged. JSON boolean `false` stops that result from failing the run or from skipping site provisioning. The same fail-safe applies: the string `"false"` leaves the requirement on, and the value is not cast with `[bool]`. Read from the config file for both interactive and `-Config` runs. Seeding content spends no Copilot credits. Later Work IQ calls still need a billing method (prepaid credits or pay-as-you-go) and a spending policy. |
 | `TapLifetimeInMinutes` | Used by `IssueTemporaryAccessPass.ps1`. Lifetime of each Temporary Access Pass in minutes (default `480`). Limited to the range the tenant policy allows. |
 | `TapIsUsableOnce` | Used by `IssueTemporaryAccessPass.ps1`. `true` makes each Temporary Access Pass single use (default `false`, multi use). Forced to `true` if the tenant policy requires it. |
 | `AppRegistrationName` | Optional, used with `-Config` only. Name for a new app registration (default `WorkIQStarterPack`). |
@@ -116,7 +120,7 @@ This mode still requires interactive authentication. Browser sign-in is used whe
 
 A fully non-interactive installation is not currently supported. Supporting it would require a separate assessment of authentication flows, API permissions, and user-dependent operations.
 
-The settings it reads are `TenantPrefix` (required), `InstallDemoUsers`, `InstallM365Content`, `InstallDynamicsContent`, `InstallDynamicsFOContent`, `DeployDynamicsDocuments`, `ProvisionUserEmails`, and `ClientId` (set = use that existing app registration; empty = create one, named by `AppRegistrationName`). If `InstallDemoUsers` is false, `RealUserUpns` must contain exactly 5 UPNs.
+The settings it reads are `TenantPrefix` (required), `InstallDemoUsers`, `InstallM365Content`, `InstallDynamicsContent`, `InstallDynamicsFOContent`, `DeployDynamicsDocuments`, `ProvisionUserEmails`, `RequireCopilotLicense`, `RequireCopilotCredits`, and `ClientId` (set = use that existing app registration; empty = create one, named by `AppRegistrationName`). If `InstallDemoUsers` is false, `RealUserUpns` must contain exactly 5 UPNs. `RequireCopilotLicense` and `RequireCopilotCredits` default to required when omitted. Only JSON boolean `false` turns either one off. The string `"false"` does not: the installer accepts only a Boolean, because casting a missing key with `[bool]` would become `false`, and PowerShell treats `"false" -eq $false` as true.
 
 When Sales & Customer Service is selected, configure `DynamicsEnvironmentUrl` for an existing Dataverse environment; `-Config` does not create a new environment. When F&O is selected, configure `DynamicsFOEnvironmentUrl` and the applicable [F&O settings](./docs/finance-and-operations.md#fo-configuration).
 
@@ -145,7 +149,7 @@ The demo needs 5 users, one for each role. With `InstallDemoUsers: true` the ins
 | Finance 2 | Charlotte Waltson | VP Procurement |
 | Sales | David Power | Sales Director |
 
-New users get a temporary password and must change it at first sign-in. The passwords are written to the installation log (see [Generated files and logs](#generated-files-and-logs)). Users that already exist are not recreated or edited (an empty usage location is filled in). Missing Office and Copilot licenses are assigned for every content pack.
+New users get a temporary password and must change it at first sign-in. The passwords are written to the installation log (see [Generated files and logs](#generated-files-and-logs)). Users that already exist are not recreated or edited (an empty usage location is filled in). Missing Office licenses are assigned for every content pack. Copilot licenses are assigned the same way unless `RequireCopilotLicense` is false.
 
 To use your own users instead, answer "no" when the installer asks about demo users and enter 5 UPNs, or set `InstallDemoUsers: false` and `RealUserUpns` in the config file. Enter them in the following order: Marketing, Finance, Security/Governance, Finance 2, Sales. The installer looks them up in Entra ID and replaces the demo names and emails in the content with theirs. Demo user photos are only applied to demo users created by the provisioning script, not to already existing users.
 
@@ -165,23 +169,25 @@ By default each demo user has to set up Microsoft Authenticator (or another MFA 
 - Existing app registrations pick up the `UserAuthenticationMethod.ReadWrite.All` and `Policy.Read.All` permissions the next time the installer runs and grants admin consent. Run the installer once before the TAP script so the app registration exists.
 
 ### Licenses
-For every content pack, each user needs Office apps and Microsoft 365 Copilot. These requirements can be met by separate licenses or a single Microsoft 365 E7 license. Dynamics license assignment also runs when Sales & Customer Service content is selected. The installer uses the supported SKUs from this list in [settings.json](./Configuration/settings.json):
+For every content pack, each user needs Office apps and, by default, Microsoft 365 Copilot. These requirements can be met by separate licenses or a single Microsoft 365 E7 license. Dynamics license assignment also runs when Sales & Customer Service content is selected. The installer uses the supported SKUs from this list in [settings.json](./Configuration/settings.json):
 
 - **Copilot:** `Microsoft_365_Copilot`, `M365_Copilot`, `M365_COPILOT_SPECIAL_BENEFIT_PROGRAMS`, `MICROSOFT_365_E7`
-- **Office:** `SPE_E5`, `SPE_E3`, `SPB`, `O365_w/o_Teams_Bundle_M5`, `Microsoft_365_E3_(no_Teams)`, `O365_w/o Teams Bundle_M3`, `Microsoft_365_E3_EEA_(no_Teams)_Unattended_License`, `Microsoft_365_E5_(no_Teams)`, `MICROSOFT_365_E7`
-- **Teams:** `Microsoft_Teams_Enterprise_New`, `Microsoft_Teams_EEA_New`, `Teams_Ess`, `TEAMS_ESSENTIALS_AAD`, `TEAMS_EXPLORATORY`, `MS_TEAMS_IW`, `M365_TEAMS_PREMIUM` and others listed in settings.json. Only needed when the Office license does not include Teams (its name contains `(no_Teams)` or `w/o Teams`).
+- **Office:** `SPE_E5`, `SPE_E3`, `SPB`, `O365_w/o_Teams_Bundle_M5`, `Microsoft_365_E3_(no_Teams)`, `O365_w/o Teams Bundle_M3`, `Microsoft_365_E3_EEA_(no_Teams)_Unattended_License`, `Microsoft_365_E5_(no_Teams)`, `MICROSOFT_365_E7`, `DEVELOPERPACK_E5`
+- **Teams:** `Microsoft_Teams_Enterprise_New`, `Microsoft_Teams_EEA_New`, `Teams_Ess`, `TEAMS_ESSENTIALS_AAD`, `TEAMS_EXPLORATORY`, `MS_TEAMS_IW`, `M365_TEAMS_PREMIUM` and others listed in settings.json. Only needed when the Office license does not include Teams (its name contains `(no_Teams)` or `w/o Teams`). `DEVELOPERPACK_E5` does not match that pattern, so it counts as Teams coverage.
 - **Dynamics:** `DYN365_SALES_PREMIUM`, `D365_SALES_PRO` `D365_SALES_PRO_IW`, `DYN365_ENTERPRISE_SALES_CUSTOMERSERVICE`, `DYN365_ENTERPRISE_SALES`, `DYN365_ENTERPRISE_CUSTOMER_SERVICE`, `DYN365_FINANCE`
 
-For a new set of 5 demo users, you need 5 available seats each of Copilot and Office, or 5 Microsoft 365 E7 seats (plus Teams if your Office SKU has no Teams). The prerequisite check counts only missing licenses and reserves each new SKU once per user, even when it covers several requirements. Existing supported licenses are checked before selecting new SKUs in the configured order.
+For a new set of 5 demo users, you need 5 available seats each of Copilot and Office, or 5 Microsoft 365 E7 seats (plus Teams if your Office SKU has no Teams). With `RequireCopilotLicense` set to `false`, Copilot seats are not required or assigned. The prerequisite check counts only missing licenses and reserves each new SKU once per user, even when it covers several requirements. Existing supported licenses are checked before selecting new SKUs in the configured order.
+
+`RequireCopilotLicense` defaults to `true` when the key is missing. Set it to JSON boolean `false` to drop the Copilot category from the license pre-check and from license assignment. Office and Teams requirements are unchanged, and the installer will not assign a Copilot SKU even if free Copilot seats exist. A string value `"false"` does not turn the requirement off. The installer accepts only a Boolean false. It does not cast the setting with `[bool]`, because a missing key would become `false` and would silently skip the check. It also does not compare the raw value with `-ne $false`, because PowerShell treats the string `"false"` as equal to `$false`.
 
 Office and Copilot licenses are assigned through the same process for all content packs, including Dynamics-only installations (`InstallM365Content: false`). Existing supported licenses are retained, including when using your own users (`InstallDemoUsers: false`). A SKU is assigned at most once per user, and users whose requirements are already covered receive no license assignment request. The installer verifies actual assignments and stops before provisioning content if user creation or licensing fails. Ensure F&O users have the appropriate Dynamics licenses assigned separately.
 
 ### Pre-requisite checks
 Before provisioning users, environments, or content, `InstallWorkIQStarterPack.ps1` checks the following for all selected content packs, including Dynamics-only installations.
 - **Global Administrator:** the signed-in user holds the Global Administrator role.
-- **Licenses:** enough available Copilot and Office seats for users missing those licenses (see [Licenses](#licenses)).
+- **Licenses:** enough available Copilot and Office seats for users missing those licenses (see [Licenses](#licenses)). Copilot seats are not checked or assigned when `RequireCopilotLicense` is false.
 - **Work IQ service principal:** it exists and is enabled (the installer creates it if it is missing).
-- **Copilot credits:** the tenant has Copilot credits. The installer calls the Microsoft Graph **beta** `copilot/costmanagement/gettenantcreditbalance()` endpoint and passes if the prepaid balance (purchased minus consumed) is above 0 or pay-as-you-go billing is listed. It needs the `CopilotCostManagement.Read.All` permission; if the call fails the check fails. The beta API can change.
+- **Copilot credits:** the tenant has Copilot credits (unless RequireCopilotCredits is false). The installer calls the Microsoft Graph **beta** `copilot/costmanagement/gettenantcreditbalance()` endpoint and passes if the prepaid balance (purchased minus consumed) is above 0 or pay-as-you-go billing is listed. It needs the `CopilotCostManagement.Read.All` permission; if the call fails the check fails (unless RequireCopilotCredits is false). The beta API can change. `RequireCopilotCredits` defaults to `true` when the key is absent. The check still runs and is still logged when the key is `false`; that result then cannot stop the run or skip site provisioning. The string `"false"` leaves the requirement on, for the same reason as `RequireCopilotLicense`. Seeding content spends no Copilot credits. Later Work IQ calls still need a billing method (prepaid credits or pay-as-you-go) and a spending policy.
 
 ### Permissions
 The user running the installer must be a **Global Administrator**, because the installer creates the app registration, grants admin consent, and runs migration-related imports.
