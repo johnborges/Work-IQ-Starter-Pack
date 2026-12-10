@@ -11,11 +11,12 @@ $configurationPaths = Get-WorkIQConfigurationPaths -ConfigPath $ConfigPath -Repo
 $configPath = $configurationPaths.ConfigPath
 
 try {
-    if (-not (Get-Module -ListAvailable -Name PnP.PowerShell)) {
-        Write-Host "PnP.PowerShell module was not found. It will now be installed for the current user."
-        Install-Module -Name PnP.PowerShell -Scope CurrentUser -Force
+    $pnpMinimumVersion = [version]'3.4.1'
+    if (-not (Get-Module -ListAvailable -Name PnP.PowerShell | Where-Object { $_.Version -ge $pnpMinimumVersion })) {
+        Write-Host "PnP.PowerShell 3.4.1 or later was not found. It will now be installed for the current user."
+        Install-Module -Name PnP.PowerShell -MinimumVersion 3.4.1 -Scope CurrentUser -Force
     }
-    Import-Module PnP.PowerShell
+    Import-Module PnP.PowerShell -MinimumVersion 3.4.1
 }
 catch {
     throw "Failed to install or import the PnP.PowerShell module: $($_.Exception.Message)"
@@ -171,6 +172,20 @@ try {
         $selectedUpns = @($demoRoles | ForEach-Object { $realUserUpns[$_.Index] })
         $config.Settings | Add-Member -NotePropertyName RealUserUpns -NotePropertyValue $selectedUpns -Force
     }
+
+    # Only Boolean false opts out. Missing keys and the string "false" stay required.
+    # LicensingService is loaded again beside the license pre-check.
+    . (Join-Path -Path $PSScriptRoot -ChildPath "Installation/Services/LicensingService.ps1")
+    $requireCopilotLicense = if ($UseConfig) {
+        Test-ConfigRequirementEnabled $config.Settings.RequireCopilotLicense
+    }
+    else {
+        Read-YesNo 'Require a Microsoft 365 Copilot license for each user?' -Default $true
+    }
+    $config.Settings | Add-Member -NotePropertyName RequireCopilotLicense -NotePropertyValue $requireCopilotLicense -Force
+    Write-InstallLogInput -Prompt 'Require a Microsoft 365 Copilot license for each user?' -Response $(if ($requireCopilotLicense) { 'Yes' } else { 'No' })
+    $requireCopilotCredits = Test-ConfigRequirementEnabled $config.Settings.RequireCopilotCredits
+    Write-InstallLogInput -Prompt 'Require Copilot credits or pay-as-you-go billing before provisioning?' -Response $(if ($requireCopilotCredits) { 'Yes' } else { 'No' })
 
     # Add-Member -Force so configs that predate this setting still work.
     $config.Settings | Add-Member -NotePropertyName ProvisionUserEmails -NotePropertyValue $provisionEmails -Force
@@ -370,8 +385,10 @@ try {
     }
 
     $preRequisitesMet = Test-License-PreRequisites -Settings $provisioningSettings
-    $copilotCreditsAvailable = Test-CopilotCreditBalance
-    if (-not $preRequisitesMet -or -not $copilotCreditsAvailable) {
+    # The balance check still runs. StopRun is the old `-not $copilotCreditsAvailable` clause, gated by RequireCopilotCredits.
+    $copilotCreditGate = Invoke-CopilotCreditPreCheck -PreRequisitesMet:$preRequisitesMet -RequireCopilotCredits:$requireCopilotCredits
+    $copilotCreditsAvailable = $copilotCreditGate.CopilotCreditsAvailable
+    if ($copilotCreditGate.StopRun) {
         throw "One or more prerequisites were not met. Please review the messages above."
     }
 
@@ -433,7 +450,9 @@ try {
         $licensesAvailable = Test-License-PreRequisites -Settings $provisioningSettings
 
         $powerPlatformPermissionsMet = $true
-        if ($isGlobalAdmin -eq $true -and $licensesAvailable -eq $true -and $powerPlatformPermissionsMet -eq $true -and $copilotCreditsAvailable -eq $true -and $workIQEnabled -eq $true) {
+        # Re-evaluate here. This block has no else, so a failed credit check must not skip every site and still report success.
+        $copilotCreditsAllowSiteProvisioning = (Get-CopilotCreditGateDecision -RequireCopilotCredits:$requireCopilotCredits -CopilotCreditsAvailable $copilotCreditsAvailable).CreditsAllowSiteProvisioning
+        if ($isGlobalAdmin -eq $true -and $licensesAvailable -eq $true -and $powerPlatformPermissionsMet -eq $true -and $copilotCreditsAllowSiteProvisioning -and $workIQEnabled -eq $true) {
             $sitePackages = @(
                 if ($installM365Content) { @{ Type = 'M365'; Name = 'M365' } }
                 if ($installDynamicsFOContent) { @{ Type = 'FO'; Name = 'F&O' } }

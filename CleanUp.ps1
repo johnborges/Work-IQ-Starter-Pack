@@ -204,12 +204,13 @@ try {
     $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -ErrorAction Stop
 
     if ($removeMicrosoft365 -or $removeAppRegistration) {
-        if (-not (Get-Module -ListAvailable -Name PnP.PowerShell)) {
-            Write-InstallLogAction -Message 'PnP.PowerShell is missing. Installing it for the current user...'
-            Install-Module -Name PnP.PowerShell -Scope CurrentUser -Force -ErrorAction Stop
+        $pnpMinimumVersion = [version]'3.4.1'
+        if (-not (Get-Module -ListAvailable -Name PnP.PowerShell | Where-Object { $_.Version -ge $pnpMinimumVersion })) {
+            Write-InstallLogAction -Message 'PnP.PowerShell 3.4.1 or later is missing. Installing it for the current user...'
+            Install-Module -Name PnP.PowerShell -MinimumVersion 3.4.1 -Scope CurrentUser -Force -ErrorAction Stop
             Write-InstallLogAction -Message 'PnP.PowerShell installation complete.' -Level Success
         }
-        Import-Module PnP.PowerShell -ErrorAction Stop
+        Import-Module PnP.PowerShell -MinimumVersion 3.4.1 -ErrorAction Stop
         try { Disconnect-PnPOnline } catch { }
         . (Join-Path $PSScriptRoot 'Installation/Services/AppRegService.ps1')
         . (Join-Path $PSScriptRoot 'Installation/Services/TeamsService.ps1')
