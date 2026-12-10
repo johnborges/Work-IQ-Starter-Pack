@@ -4,12 +4,31 @@ function Test-NoTeamsSku {
     return [bool]($SkuPartNumber -match '\(no_Teams\)|w/o[ _]Teams')
 }
 
+function Test-ConfigRequirementEnabled {
+    param($Value)
+    # Only Boolean false disables a requirement. A missing key is $null and stays enabled.
+    # Do not cast with [bool]: [bool]$null is $false.
+    # Do not use `$Value -ne $false`: PowerShell converts $false to the string "False",
+    # so the string "false" would match and turn the requirement off.
+    if ($Value -is [bool]) { return $Value }
+    return $true
+}
+
+function Write-CopilotLicenseRequirementNotice {
+    param([bool]$RequireCopilot = $true)
+    # One info line per run. Set-LicenseForUser is called once per user.
+    if ($RequireCopilot -or $script:copilotLicenseRequirementNoticeWritten) { return }
+    $script:copilotLicenseRequirementNoticeWritten = $true
+    Write-InstallLogAction -Message 'Copilot license requirement disabled by config; Copilot seats will not be checked or assigned.'
+}
+
 function Get-LicenseCoverage {
     param(
         [Parameter(Mandatory = $true)] $Settings,
         [Parameter(Mandatory = $true)] [AllowEmptyCollection()] [object[]] $AvailableSkus,
         [string[]] $AssignedSkuIds = @(),
-        [bool] $RequireDynamics = $false
+        [bool] $RequireDynamics = $false,
+        [bool] $RequireCopilot = $true
     )
 
     # Check all assigned SKUs before considering the configured priority for new assignments.
@@ -27,7 +46,7 @@ function Get-LicenseCoverage {
 
     $missingCategories = @()
     if (-not $hasOffice) { $missingCategories += 'Office' }
-    if (-not $hasCopilot) { $missingCategories += 'Copilot' }
+    if ($RequireCopilot -and -not $hasCopilot) { $missingCategories += 'Copilot' }
     if ($RequireDynamics -and -not $hasDynamics) { $missingCategories += 'Dynamics' }
     if ($needsTeams) { $missingCategories += 'Teams' }
 
@@ -60,7 +79,8 @@ function Get-UserLicensePlan {
         [Parameter(Mandatory = $true)] [AllowEmptyCollection()] [object[]] $AvailableSkus,
         [object[]] $AssignedLicenses = @(),
         [hashtable] $RemainingSeats,
-        [bool] $RequireDynamics = $false
+        [bool] $RequireDynamics = $false,
+        [bool] $RequireCopilot = $true
     )
     if ($null -eq $RemainingSeats) {
         $RemainingSeats = Get-LicenseSeatAvailability -AvailableSkus $AvailableSkus
@@ -74,7 +94,7 @@ function Get-UserLicensePlan {
     $licensesToAssign = @()
     # Resolve suites first: a suite selected for Copilot or Dynamics may also include Teams.
     foreach ($category in @('Office', 'Copilot', 'Dynamics', 'Teams')) {
-        $coverage = Get-LicenseCoverage -Settings $Settings -AvailableSkus $AvailableSkus -AssignedSkuIds @($effectiveSkuIds.Keys) -RequireDynamics $RequireDynamics
+        $coverage = Get-LicenseCoverage -Settings $Settings -AvailableSkus $AvailableSkus -AssignedSkuIds @($effectiveSkuIds.Keys) -RequireDynamics $RequireDynamics -RequireCopilot $RequireCopilot
         if ($coverage.MissingCategories -notcontains $category) { continue }
 
         foreach ($skuPartNumber in $Settings.Licenses.$category) {
@@ -91,7 +111,7 @@ function Get-UserLicensePlan {
         }
     }
 
-    $coverage = Get-LicenseCoverage -Settings $Settings -AvailableSkus $AvailableSkus -AssignedSkuIds @($effectiveSkuIds.Keys) -RequireDynamics $RequireDynamics
+    $coverage = Get-LicenseCoverage -Settings $Settings -AvailableSkus $AvailableSkus -AssignedSkuIds @($effectiveSkuIds.Keys) -RequireDynamics $RequireDynamics -RequireCopilot $RequireCopilot
     return [PSCustomObject]@{
         AddLicenses = @($licensesToAssign)
         MissingCategories = @($coverage.MissingCategories)
@@ -106,6 +126,8 @@ function Test-License-PreRequisites {
         $availableSkus = @((Invoke-GraphRestMethod -Uri "$graphBaseUrl/subscribedSkus" -Headers $headers -Method Get).value)
         $remainingSeats = Get-LicenseSeatAvailability -AvailableSkus $availableSkus
         $requireDynamics = $config.Settings.InstallDynamicsContent -eq $true
+        $requireCopilot = Test-ConfigRequirementEnabled $config.Settings.RequireCopilotLicense
+        Write-CopilotLicenseRequirementNotice -RequireCopilot $requireCopilot
         $allRequirementsMet = $true
         $checkedUsers = @{}
 
@@ -115,7 +137,7 @@ function Test-License-PreRequisites {
             $checkedUsers[$upn] = $true
             $graphUser = (Invoke-GraphRestMethod -Uri "$graphBaseUrl/users?`$filter=userPrincipalName eq '$upn'&`$select=id,assignedLicenses" -Headers $headers -Method Get).value | Select-Object -First 1
             $assignedLicenses = if ($graphUser) { @($graphUser.assignedLicenses) } else { @() }
-            $plan = Get-UserLicensePlan -Settings $Settings -AvailableSkus $availableSkus -AssignedLicenses $assignedLicenses -RemainingSeats $remainingSeats -RequireDynamics $requireDynamics
+            $plan = Get-UserLicensePlan -Settings $Settings -AvailableSkus $availableSkus -AssignedLicenses $assignedLicenses -RemainingSeats $remainingSeats -RequireDynamics $requireDynamics -RequireCopilot $requireCopilot
 
             foreach ($license in $plan.AddLicenses) {
                 $sku = $availableSkus | Where-Object { $_.skuId -eq $license.skuId } | Select-Object -First 1
@@ -142,9 +164,56 @@ function Test-License-PreRequisites {
     }
 }
 
+function Get-CopilotCreditGateDecision {
+    param(
+        [bool]$PreRequisitesMet = $true,
+        [bool]$RequireCopilotCredits = $true,
+        $CopilotCreditsAvailable
+    )
+
+    # Prerequisite throw: -not $PreRequisitesMet -or ($RequireCopilotCredits -and -not $CopilotCreditsAvailable)
+    $stopRun = (-not $PreRequisitesMet) -or ($RequireCopilotCredits -and -not $CopilotCreditsAvailable)
+    # Site provisioning has no else. This clause is what used to be `$copilotCreditsAvailable -eq $true`.
+    $creditsAllowSiteProvisioning = (-not $RequireCopilotCredits) -or ($CopilotCreditsAvailable -eq $true)
+
+    [PSCustomObject]@{
+        StopRun = [bool]$stopRun
+        CreditsAllowSiteProvisioning = [bool]$creditsAllowSiteProvisioning
+        ContinueAfterCreditFailure = [bool]((-not $RequireCopilotCredits) -and -not ($CopilotCreditsAvailable -eq $true))
+    }
+}
+
+function Invoke-CopilotCreditPreCheck {
+    param(
+        [bool]$PreRequisitesMet = $true,
+        [bool]$RequireCopilotCredits = $true
+    )
+
+    # The balance call always runs and logs. Only StopRun can halt the installer.
+    $available = $false
+    try {
+        $available = Test-CopilotCreditBalance -RequireCopilotCredits:$RequireCopilotCredits
+    }
+    catch {
+        $available = $false
+        if ($RequireCopilotCredits) { throw }
+    }
+
+    $decision = Get-CopilotCreditGateDecision -PreRequisitesMet:$PreRequisitesMet -RequireCopilotCredits:$RequireCopilotCredits -CopilotCreditsAvailable $available
+    if ($decision.ContinueAfterCreditFailure) {
+        Write-InstallLogAction -Message 'Copilot credit pre-check failed (or could not run); continuing because RequireCopilotCredits=false.' -Level Warning
+    }
+    $decision | Add-Member -NotePropertyName CopilotCreditsAvailable -NotePropertyValue $available -PassThru
+}
+
 function Test-CopilotCreditBalance {
     # Uses the Graph beta Copilot Cost Management API (requires CopilotCostManagement.Read.All).
+    # RequireCopilotCredits does not skip this check. It only chooses Error vs Warning when the check fails.
+    param(
+        [bool]$RequireCopilotCredits = $true
+    )
     $retVal = $false
+    $failureLevel = if ($RequireCopilotCredits) { 'Error' } else { 'Warning' }
     $betaBaseUrl = "https://graph.microsoft.com/beta/copilot/costmanagement"
     try {
         $balance = Invoke-GraphRestMethod -Uri "$betaBaseUrl/gettenantcreditbalance()" -Headers $headers -Method Get
@@ -173,7 +242,7 @@ function Test-CopilotCreditBalance {
             $retVal = $true
         }
         else {
-            Write-InstallLogAction -Message "No Copilot credits available in the tenant. Balance response: $($balance | ConvertTo-Json -Depth 5 -Compress)" -Level Error
+            Write-InstallLogAction -Message "No Copilot credits available in the tenant. Balance response: $($balance | ConvertTo-Json -Depth 5 -Compress)" -Level $failureLevel
 
             # Report whether a spending policy exists, since it controls who can consume credits
             try {
@@ -190,7 +259,7 @@ function Test-CopilotCreditBalance {
         if ($_.ErrorDetails.Message) {
             $message += " Graph response: $($_.ErrorDetails.Message)"
         }
-        Write-InstallLogAction -Message $message -Level Error
+        Write-InstallLogAction -Message $message -Level $failureLevel
     }
     return $retVal
 }
@@ -204,7 +273,9 @@ function Set-LicenseForUser {
         $availableSkus = @((Invoke-GraphRestMethod -Uri "$graphBaseUrl/subscribedSkus" -Headers $headers -Method Get).value)
         $currentLicenses = @((Invoke-GraphRestMethod -Uri "$graphBaseUrl/users/$UserId`?`$select=assignedLicenses" -Headers $headers -Method Get).assignedLicenses)
         $requireDynamics = $config.Settings.InstallDynamicsContent -eq $true
-        $plan = Get-UserLicensePlan -Settings $settings -AvailableSkus $availableSkus -AssignedLicenses $currentLicenses -RequireDynamics $requireDynamics
+        $requireCopilot = Test-ConfigRequirementEnabled $config.Settings.RequireCopilotLicense
+        Write-CopilotLicenseRequirementNotice -RequireCopilot $requireCopilot
+        $plan = Get-UserLicensePlan -Settings $settings -AvailableSkus $availableSkus -AssignedLicenses $currentLicenses -RequireDynamics $requireDynamics -RequireCopilot $requireCopilot
         if ($plan.MissingCategories.Count -gt 0) {
             throw "No enabled SKU with an available seat can satisfy user $UserId. Missing categories: $($plan.MissingCategories -join ', ')."
         }
@@ -220,7 +291,7 @@ function Set-LicenseForUser {
             # Verify actual Graph assignments, not the plan or the potentially stale POST response.
             for ($attempt = 1; $attempt -le 6; $attempt++) {
                 $currentLicenses = @((Invoke-GraphRestMethod -Uri "$graphBaseUrl/users/$UserId`?`$select=assignedLicenses" -Headers $headers -Method Get).assignedLicenses)
-                $coverage = Get-LicenseCoverage -Settings $settings -AvailableSkus $availableSkus -AssignedSkuIds @($currentLicenses | ForEach-Object { $_.skuId }) -RequireDynamics $requireDynamics
+                $coverage = Get-LicenseCoverage -Settings $settings -AvailableSkus $availableSkus -AssignedSkuIds @($currentLicenses | ForEach-Object { $_.skuId }) -RequireDynamics $requireDynamics -RequireCopilot $requireCopilot
                 if ($coverage.MissingCategories.Count -eq 0) { break }
                 if ($attempt -lt 6) {
                     Write-InstallLogAction -Message "Licenses for user with ID: $UserId not visible yet, retrying ($attempt/6)..."
@@ -232,7 +303,7 @@ function Set-LicenseForUser {
             Write-InstallLogAction -Message "User with ID: $UserId already has all required licenses; no assignment needed."
         }
 
-        $coverage = Get-LicenseCoverage -Settings $settings -AvailableSkus $availableSkus -AssignedSkuIds @($currentLicenses | ForEach-Object { $_.skuId }) -RequireDynamics $requireDynamics
+        $coverage = Get-LicenseCoverage -Settings $settings -AvailableSkus $availableSkus -AssignedSkuIds @($currentLicenses | ForEach-Object { $_.skuId }) -RequireDynamics $requireDynamics -RequireCopilot $requireCopilot
         if ($coverage.MissingCategories.Count -gt 0) {
             throw "User with ID: $UserId must have all required licenses before content can be provisioned. Missing categories: $($coverage.MissingCategories -join ', ')."
         }
