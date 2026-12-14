@@ -345,6 +345,13 @@ Describe 'Copilot credit gate' {
         $decision.CreditsAllowSiteProvisioning | Should -BeTrue
     }
 
+    It 'does not log the continuing warning when license prerequisites already failed' {
+        Set-NoCreditBalance
+        $gate = Invoke-CopilotCreditPreCheck -PreRequisitesMet:$false -RequireCopilotCredits:$false
+        $gate.StopRun | Should -BeTrue
+        (Get-LogMessages) | Should -Not -Contain $script:creditContinueWarning
+    }
+
     It 'treats the string false as credits still required' {
         $parsed = '{"Settings":{"RequireCopilotCredits":"false"}}' | ConvertFrom-Json
         (Test-ConfigRequirementEnabled $parsed.Settings.RequireCopilotCredits) | Should -BeTrue
@@ -358,7 +365,7 @@ Describe 'Copilot credit gate' {
 }
 
 Describe 'Installer fail-safe' {
-    It 'reads both switches with -ne false and does not cast a missing key to bool' {
+    It 'wires both switches through the shared helpers' {
         $installer = Get-Content (Join-Path $PSScriptRoot '../InstallWorkIQStarterPack.ps1') -Raw
         $licensing = Get-Content (Join-Path $PSScriptRoot '../Installation/Services/LicensingService.ps1') -Raw
         $installer | Should -Match '\$requireCopilotCredits = Test-ConfigRequirementEnabled \$config\.Settings\.RequireCopilotCredits'
@@ -366,6 +373,7 @@ Describe 'Installer fail-safe' {
         $installer | Should -Match 'Read-YesNo ''Require a Microsoft 365 Copilot license for each user\?'' -Default \$true'
         $installer | Should -Match 'Get-CopilotCreditGateDecision'
         $installer | Should -Match 'Invoke-CopilotCreditPreCheck'
+        $installer | Should -Match 'Connect-WorkIQGraph .* -RequireCopilotCredits:\$requireCopilotCredits'
         $installer | Should -Not -Match '\$copilotCreditsAvailable -eq \$true'
         $installer | Should -Not -Match '\[bool\]\s*\$config\.Settings\.RequireCopilot'
         $licensing | Should -Match 'function Test-ConfigRequirementEnabled'
@@ -374,5 +382,50 @@ Describe 'Installer fail-safe' {
         $config = Get-Content (Join-Path $PSScriptRoot '../Configuration/config.json') -Raw | ConvertFrom-Json
         $config.Settings.RequireCopilotLicense | Should -BeTrue
         $config.Settings.RequireCopilotCredits | Should -BeTrue
+    }
+}
+
+Describe 'Graph token Copilot cost scopes' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../Installation/Services/AppRegService.ps1')
+        function Get-PnPAccessToken {
+            param($Scopes)
+            $script:requestedScopes += ,@($Scopes)
+            return 'header.payload.sig'
+        }
+        function ConvertFrom-AccessToken {
+            param([string]$Token)
+            [PSCustomObject]@{ scp = $script:fakeScp }
+        }
+        function Start-Sleep { param($Seconds) $script:tokenSleeps++ }
+    }
+
+    BeforeEach {
+        $script:tokenSleeps = 0
+        $script:requestedScopes = @()
+    }
+
+    It 'fails and names Copilot cost scopes when they are required and missing' {
+        $script:fakeScp = (@($WorkIQGraphDelegatePermissions | Where-Object { $_ -notlike 'CopilotCostManagement*' }) -join ' ')
+        $err = $null
+        try { Get-WorkIQGraphAccessToken -RequireCopilotCredits:$true } catch { $err = $_.Exception.Message }
+        $err | Should -Not -BeNullOrEmpty
+        $err | Should -Match 'CopilotCostManagement\.Read\.All'
+        $err | Should -Match 'CopilotCostManagement-Policy\.Read\.All'
+        $script:tokenSleeps | Should -Be 11
+    }
+
+    It 'accepts the same token when Copilot credits are not required' {
+        $script:fakeScp = (@($WorkIQGraphDelegatePermissions | Where-Object { $_ -notlike 'CopilotCostManagement*' }) -join ' ')
+        Get-WorkIQGraphAccessToken -RequireCopilotCredits:$false | Should -Be 'header.payload.sig'
+        $script:tokenSleeps | Should -Be 0
+    }
+
+    It 'does not list Copilot cost scopes when another scope is missing and credits are not required' {
+        $script:fakeScp = (@($WorkIQGraphDelegatePermissions | Where-Object { $_ -ne 'Group.ReadWrite.All' -and $_ -notlike 'CopilotCostManagement*' }) -join ' ')
+        $err = $null
+        try { Get-WorkIQGraphAccessToken -RequireCopilotCredits:$false } catch { $err = $_.Exception.Message }
+        $err | Should -Match 'Group\.ReadWrite\.All'
+        $err | Should -Not -Match 'CopilotCostManagement'
     }
 }

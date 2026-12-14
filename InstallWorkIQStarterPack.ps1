@@ -406,7 +406,7 @@ try {
 
     # All content packs provision Teams and SharePoint content, so share their setup.
     if ($installM365Content -or $installDynamicsContent -or $installDynamicsFOContent) {
-        Connect-WorkIQGraph -SharePointUrl "https://$($config.Settings.TenantPrefix).sharepoint.com" -ClientId $config.Settings.ClientId
+        Connect-WorkIQGraph -SharePointUrl "https://$($config.Settings.TenantPrefix).sharepoint.com" -ClientId $config.Settings.ClientId -RequireCopilotCredits:$requireCopilotCredits
         Initialize-TeamsChatMigrationCertificate -ClientId $config.Settings.ClientId -CertificateDirectory $configurationPaths.CertificateDirectory
 
         #Load services files

@@ -200,7 +200,7 @@ function Invoke-CopilotCreditPreCheck {
     }
 
     $decision = Get-CopilotCreditGateDecision -PreRequisitesMet:$PreRequisitesMet -RequireCopilotCredits:$RequireCopilotCredits -CopilotCreditsAvailable $available
-    if ($decision.ContinueAfterCreditFailure) {
+    if ($decision.ContinueAfterCreditFailure -and $PreRequisitesMet) {
         Write-InstallLogAction -Message 'Copilot credit pre-check failed (or could not run); continuing because RequireCopilotCredits=false.' -Level Warning
     }
     $decision | Add-Member -NotePropertyName CopilotCreditsAvailable -NotePropertyValue $available -PassThru
