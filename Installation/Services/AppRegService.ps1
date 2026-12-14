@@ -465,18 +465,23 @@ function Connect-WorkIQGraph {
         [Parameter(Mandatory = $true)]
         [string]$SharePointUrl,
         [Parameter(Mandatory = $true)]
-        [string]$ClientId
+        [string]$ClientId,
+        [bool]$RequireCopilotCredits = $true
     )
 
     Connect-WorkIQPnP -SharePointUrl $SharePointUrl -ClientId $ClientId
 
     $global:graphBaseUrl = "https://graph.microsoft.com/v1.0"
-    $global:headers = @{ Authorization = "Bearer $(Get-WorkIQGraphAccessToken)" }
+    $global:headers = @{ Authorization = "Bearer $(Get-WorkIQGraphAccessToken -RequireCopilotCredits:$RequireCopilotCredits)" }
 }
 
 function Get-WorkIQGraphAccessToken {
+    param(
+        [bool]$RequireCopilotCredits = $true
+    )
     $defaultScope = "https://graph.microsoft.com/.default"
-    $namedScopes = $WorkIQGraphDelegatePermissions | ForEach-Object { "https://graph.microsoft.com/$_" }
+    $requiredScopes = if ($RequireCopilotCredits) { $WorkIQGraphDelegatePermissions } else { @($WorkIQGraphDelegatePermissions | Where-Object { $_ -notlike 'CopilotCostManagement*' }) }
+    $namedScopes = $requiredScopes | ForEach-Object { "https://graph.microsoft.com/$_" }
     $scopes = $defaultScope
     $maxAttempts = 12
     $reason = $null
@@ -486,7 +491,7 @@ function Get-WorkIQGraphAccessToken {
             $token = Get-PnPAccessToken -Scopes $scopes
             $grantedScopes = (ConvertFrom-AccessToken -Token $token).scp -split ' '
 
-            $missingScopes = $WorkIQGraphDelegatePermissions | Where-Object { $_ -notin $grantedScopes }
+            $missingScopes = $requiredScopes | Where-Object { $_ -notin $grantedScopes }
             if (-not $missingScopes) {
                 return $token
             }
@@ -503,7 +508,7 @@ function Get-WorkIQGraphAccessToken {
         }
     }
 
-    throw "Could not get a Microsoft Graph token with the required permissions ($reason). Check that admin consent is granted for $($WorkIQGraphDelegatePermissions -join ', ') on the app registration, then run the installer again."
+    throw "Could not get a Microsoft Graph token with the required permissions ($reason). Check that admin consent is granted for $($requiredScopes -join ', ') on the app registration, then run the installer again."
 }
 
 function Get-TeamsChatMigrationAccessToken {

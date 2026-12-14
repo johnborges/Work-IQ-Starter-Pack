@@ -35,6 +35,7 @@ function Reset-Scenario {
     $script:hideAssignments = $false
     $script:assignmentPosted = $false
     $script:sleeps = 0
+    $script:copilotLicenseRequirementNoticeWritten = $false
 }
 
 function Add-TestSku($Name, $Id, $Enabled = 5, $Consumed = 0, $Status = 'Enabled') {
@@ -97,6 +98,19 @@ function Invoke-RestMethod {
         }
     }
     throw "Unexpected offline Graph request: $Method $Uri"
+}
+
+function Invoke-GraphRestMethod {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        $Headers,
+        [string]$Method = 'Get',
+        [string]$ContentType,
+        $Body,
+        [string]$InFile
+    )
+    # LicensingService calls this wrapper. The offline mock stays on Invoke-RestMethod.
+    Invoke-RestMethod -Uri $Uri -Headers $Headers -Method $Method -ContentType $ContentType -Body $Body
 }
 
 Reset-Scenario

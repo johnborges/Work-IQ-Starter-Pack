@@ -18,6 +18,8 @@
     "DynamicsEnvironmentUrl": "",
     "ClientId": "",
     "ProvisionUserEmails": true,
+    "RequireCopilotLicense": true,
+    "RequireCopilotCredits": true,
     "InstallDynamicsFOContent": false,
     "TenantPrefix": ""
   }
